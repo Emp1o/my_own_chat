@@ -864,7 +864,7 @@ class PageCopyTests(unittest.TestCase):
     def test_backend_error_has_its_own_sentence(self) -> None:
         text = (ROOT / "index.html").read_text(encoding="utf-8")
         self.assertIn(
-            'backend_error: "Модель ответила ошибкой. Проверьте память и логи Ollama. Текст снова в поле."',
+            'backend_error: "Модель ответила ошибкой. Подробности в логах Ollama. Текст снова в поле."',
             text,
         )
         self.assertIn(

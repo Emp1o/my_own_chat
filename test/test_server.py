@@ -1026,8 +1026,25 @@ class LmStudioTests(unittest.TestCase):
             stop(proxy, proxy_thread)
             stop(upstream, upstream_thread)
         self.assertEqual(status, 502)
-        self.assertEqual(json.loads(body)["error"], "unreachable")
+        self.assertEqual(json.loads(body)["error"], "backend_error")
         self.assertNotIn(b"hidden-chain", body)
+
+    def test_empty_lmstudio_content_is_backend_error(self) -> None:
+        RecordingStudio.status = 200
+        RecordingStudio.payload = openai_reply("", "")
+        upstream, upstream_thread = listen(RecordingStudio)
+        proxy, proxy_thread = listen(server.make_handler(lm_config(upstream.server_address[1])))
+        try:
+            status, _, body = http_call(
+                proxy.server_address[1],
+                "/api/chat",
+                b'{"messages":[{"role":"user","content":"x"}]}',
+            )
+        finally:
+            stop(proxy, proxy_thread)
+            stop(upstream, upstream_thread)
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "backend_error"})
 
     def test_upstream_error_does_not_echo_the_prompt(self) -> None:
         secret = "session-secret-phrase"

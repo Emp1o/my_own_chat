@@ -619,10 +619,10 @@ def ollama_reply(status: int, body: bytes) -> tuple[int, bytes]:
         return 502, error_bytes("unreachable")
     message = data.get("message") if isinstance(data, dict) else None
     content = message.get("content") if isinstance(message, dict) else None
-    if not isinstance(content, str):
+    if not isinstance(content, str) or not content.strip():
         if isinstance(data, dict) and "error" in data:
             return 502, error_bytes(ollama_public_error(body))
-        return 502, error_bytes("unreachable")
+        return 502, error_bytes("backend_error")
     return 200, body
 
 
@@ -642,11 +642,11 @@ def lmstudio_reply(status: int, body: bytes) -> tuple[int, bytes]:
         return 502, error_bytes("unreachable")
     choices = data.get("choices") if isinstance(data, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-        return 502, error_bytes("unreachable")
+        return 502, error_bytes("backend_error")
     message = choices[0].get("message")
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str) or not content.strip():
-        return 502, error_bytes("unreachable")
+        return 502, error_bytes("backend_error")
     return 200, json_bytes({"message": {"role": "assistant", "content": content}})
 
 

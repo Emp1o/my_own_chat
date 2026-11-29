@@ -566,8 +566,21 @@ class UpstreamErrorTests(GuardFixture):
         ).encode()
         status, _, body = self._chat()
         self.assertEqual(status, 502)
-        self.assertEqual(json.loads(body)["error"], "unreachable")
+        self.assertEqual(json.loads(body)["error"], "backend_error")
         self.assertNotIn(SECRET.encode(), body)
+
+    def test_empty_ollama_content_is_backend_error(self) -> None:
+        for payload in (
+            b'{"message":{"role":"assistant","content":""}}',
+            b'{"message":{"role":"assistant","content":"  "}}',
+            b'{"message":{"role":"assistant"}}',
+        ):
+            with self.subTest(payload=payload):
+                CountingUpstream.status = 200
+                CountingUpstream.payload = payload
+                status, _, body = self._chat()
+                self.assertEqual(status, 502)
+                self.assertEqual(json.loads(body), {"error": "backend_error"})
 
     def test_health_object_error_stays_json(self) -> None:
         CountingUpstream.status = 401

@@ -906,6 +906,14 @@ class PageCopyTests(unittest.TestCase):
             text,
         )
 
+    def test_readme_names_the_two_open_addresses(self) -> None:
+        text = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "Открывай хаб как `http://127.0.0.1:<порт>` или `http://localhost:<порт>`; "
+            "`[::1]` и сетевое имя Mac (например `name.local`) дают 403: это защита, не ошибка.",
+            text,
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

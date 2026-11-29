@@ -524,7 +524,8 @@ class UpstreamErrorTests(GuardFixture):
         ).encode()
         status, _, body = self._chat()
         self.assertEqual(status, 404)
-        self.assertEqual(json.loads(body), {"error": "model not found"})
+        self.assertEqual(json.loads(body), {"error": "model_not_found"})
+        self.assertNotIn(b"model not found", body)
         self.assertNotIn(SECRET.encode(), body)
 
     def test_model_id_error_is_kept_and_a_sentence_is_not(self) -> None:
@@ -532,7 +533,8 @@ class UpstreamErrorTests(GuardFixture):
         CountingUpstream.payload = b'{"error":"model \'qwen2.5:1.5b\' not found"}'
         status, _, body = self._chat()
         self.assertEqual(status, 404)
-        self.assertEqual(json.loads(body)["error"], "model 'qwen2.5:1.5b' not found")
+        self.assertEqual(json.loads(body), {"error": "model_not_found"})
+        self.assertNotIn(b"qwen2.5:1.5b", body)
         CountingUpstream.hits = 0
         CountingUpstream.payload = json.dumps(
             {"error": f"please repeat {SECRET}"}
@@ -927,6 +929,10 @@ class PageCopyTests(unittest.TestCase):
         )
         self.assertIn(
             'unreachable: "Сеть до Ollama оборвалась. Проверьте Tailscale. Текст снова в поле."',
+            text,
+        )
+        self.assertIn(
+            'model_not_found: "Модель не найдена в Ollama. Проверьте название модели в настройках. Текст снова в поле."',
             text,
         )
 

@@ -594,6 +594,15 @@ def transport_error(err: OSError) -> tuple[int, bytes]:
     return status, error_bytes(code)
 
 
+def ollama_names_a_missing_model(text: str) -> bool:
+    prefix = "model '"
+    suffix = "' not found"
+    if not text.startswith(prefix) or not text.endswith(suffix):
+        return False
+    model_id = text[len(prefix):-len(suffix)]
+    return bool(model_id) and MODEL_RE.fullmatch(model_id) is not None
+
+
 def ollama_public_error(body: bytes) -> str:
     try:
         data = json.loads(body.decode("utf-8"))
@@ -605,14 +614,10 @@ def ollama_public_error(body: bytes) -> str:
     if not isinstance(err, str):
         return "backend_error"
     text = err.strip()
-    if text in BACKEND_CODES or text == "model not found":
+    if text == "model not found" or ollama_names_a_missing_model(text):
+        return "model_not_found"
+    if text in BACKEND_CODES:
         return text
-    prefix = "model '"
-    suffix = "' not found"
-    if text.startswith(prefix) and text.endswith(suffix):
-        model_id = text[len(prefix):-len(suffix)]
-        if model_id and MODEL_RE.fullmatch(model_id):
-            return text
     return "backend_error"
 
 

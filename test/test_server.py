@@ -211,7 +211,7 @@ class ProxyTests(ProxyFixture, unittest.TestCase):
         payload = b'{"messages":[{"role":"user","content":"x"}]}'
         status, _, body = http_call(self.port, "/api/chat", payload)
         self.assertEqual(status, 404)
-        self.assertEqual(json.loads(body)["error"], "model not found")
+        self.assertEqual(json.loads(body)["error"], "model_not_found")
 
     def test_other_network_failures_stay_generic(self) -> None:
         self.assertEqual(server.failure_code(OSError("network is unreachable")), "unreachable")

@@ -26,7 +26,10 @@ sys.path.insert(0, str(ROOT))
 import server  # noqa: E402
 
 
-def http_call(port: int, path: str, body: bytes | None = None, timeout: float = 5):
+_HUB_TOKENS: dict[int, str] = {}
+
+
+def http_call(port: int, path: str, body: bytes | None = None, timeout: float = 5, token=None):
     req = urllib.request.Request(
         f"http://127.0.0.1:{port}{path}",
         data=body,
@@ -34,6 +37,10 @@ def http_call(port: int, path: str, body: bytes | None = None, timeout: float = 
     )
     if body is not None:
         req.add_header("Content-Type", "application/json")
+    if path.split("?", 1)[0].startswith("/api/"):
+        chosen = _HUB_TOKENS.get(port, "") if token is None else token
+        if chosen:
+            req.add_header("X-Hub-Token", chosen)
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return resp.status, resp.headers.get("Content-Type", ""), resp.read()
@@ -43,15 +50,26 @@ def http_call(port: int, path: str, body: bytes | None = None, timeout: float = 
 
 def listen(handler):
     httpd = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    token = getattr(handler, "hub_token", "")
+    if isinstance(token, str) and token:
+        _HUB_TOKENS[httpd.server_address[1]] = token
     thread = threading.Thread(target=httpd.serve_forever, daemon=True)
     thread.start()
     return httpd, thread
 
 
 def stop(httpd, thread) -> None:
+    _HUB_TOKENS.pop(httpd.server_address[1], None)
     httpd.shutdown()
     httpd.server_close()
     thread.join(timeout=2)
+
+
+def token_line(port: int) -> bytes:
+    token = _HUB_TOKENS.get(port, "")
+    if not token:
+        return b""
+    return b"X-Hub-Token: " + token.encode("ascii") + b"\r\n"
 
 
 def assistant_payload(text: str) -> bytes:
@@ -687,7 +705,8 @@ class ReliabilityTests(unittest.TestCase):
                 b"POST /api/chat HTTP/1.1\r\n"
                 b"Host: 127.0.0.1\r\n"
                 b"Content-Type: application/json\r\n"
-                b"Content-Length: " + str(len(raw)).encode() + b"\r\n"
+                + token_line(proxy.server_address[1])
+                + b"Content-Length: " + str(len(raw)).encode() + b"\r\n"
                 b"Connection: close\r\n\r\n" + raw
             )
             sock.sendall(request)
@@ -786,7 +805,11 @@ class ReliabilityTests(unittest.TestCase):
                 f"http://127.0.0.1:{proxy.server_address[1]}/api/chat",
                 data=b'{"messages":[{"role":"user","content":"x"}]}',
                 method="POST",
-                headers={"Content-Type": "application/json", "X-Request-Id": "17"},
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Request-Id": "17",
+                    "X-Hub-Token": _HUB_TOKENS[proxy.server_address[1]],
+                },
             )
             with urllib.request.urlopen(safe, timeout=5) as resp:
                 echoed = resp.headers.get("X-Request-Id")
@@ -794,7 +817,11 @@ class ReliabilityTests(unittest.TestCase):
                 f"http://127.0.0.1:{proxy.server_address[1]}/api/chat",
                 data=b'{"messages":[{"role":"user","content":"x"}]}',
                 method="POST",
-                headers={"Content-Type": "application/json", "X-Request-Id": "<script>"},
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Request-Id": "<script>",
+                    "X-Hub-Token": _HUB_TOKENS[proxy.server_address[1]],
+                },
             )
             with urllib.request.urlopen(junk, timeout=5) as resp:
                 rejected = resp.headers.get("X-Request-Id")
@@ -1228,7 +1255,8 @@ class LmStudioTests(unittest.TestCase):
                 b"POST /api/chat HTTP/1.1\r\n"
                 b"Host: 127.0.0.1\r\n"
                 b"Content-Type: application/json\r\n"
-                b"Content-Length: " + str(len(raw)).encode() + b"\r\n"
+                + token_line(proxy.server_address[1])
+                + b"Content-Length: " + str(len(raw)).encode() + b"\r\n"
                 b"Connection: close\r\n\r\n" + raw
             )
             sock.sendall(request)
@@ -1239,7 +1267,11 @@ class LmStudioTests(unittest.TestCase):
                 f"http://127.0.0.1:{proxy.server_address[1]}/api/chat",
                 data=b'{"messages":[{"role":"user","content":"next"}]}',
                 method="POST",
-                headers={"Content-Type": "application/json", "X-Request-Id": "17"},
+                headers={
+                    "Content-Type": "application/json",
+                    "X-Request-Id": "17",
+                    "X-Hub-Token": _HUB_TOKENS[proxy.server_address[1]],
+                },
             )
             echoed = None
             status = 429

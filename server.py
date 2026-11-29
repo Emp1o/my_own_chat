@@ -18,12 +18,13 @@ import ipaddress
 import json
 import os
 import re
+import secrets
 import select
 import socket
 import sys
 import threading
 import urllib.parse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -88,8 +89,13 @@ class Config:
     root: Path
     provider: str = "ollama"
     lmstudio_base: str = ""
+    token: str = field(default="", repr=False)
 
     def __post_init__(self) -> None:
+        token = self.token if isinstance(self.token, str) else ""
+        if token == "":
+            token = secrets.token_urlsafe(32)
+        object.__setattr__(self, "token", token)
         provider = clean_provider(self.provider)
         object.__setattr__(self, "provider", provider)
         object.__setattr__(self, "host", loopback_host(self.host))
@@ -458,6 +464,27 @@ def json_content_type(headers) -> bool:
     return media == "application/json"
 
 
+def hub_token_ok(headers, expected: str) -> bool:
+    values = header_values(headers, "X-Hub-Token")
+    if len(values) != 1 or expected == "":
+        return False
+    got = values[0]
+    if got == "":
+        return False
+    try:
+        return secrets.compare_digest(got, expected)
+    except (TypeError, ValueError):
+        return False
+
+
+def render_page(body: bytes, name: str, token: str) -> bytes:
+    if name != "index.html" or not token.isascii():
+        return body
+    marker = b'<meta name="hub-token" content="">'
+    baked = b'<meta name="hub-token" content="' + token.encode("ascii") + b'">'
+    return body.replace(marker, baked, 1)
+
+
 def client_closed(conn: socket.socket) -> bool:
     try:
         readable, _, _ = select.select([conn], [], [], 0)
@@ -708,10 +735,20 @@ def make_handler(config: Config):
             self._send(403, error_bytes("forbidden"), JSON, request_id(self.headers.get("X-Request-Id")))
             return False
 
+        def _token_ok(self, rid: str | None = None) -> bool:
+            if hub_token_ok(self.headers, config.token):
+                return True
+            self.close_connection = True
+            self._send(401, error_bytes("bad token"), JSON, rid)
+            return False
+
         def do_GET(self) -> None:
             if not self._allowed():
                 return
             route = self.path.split("?", 1)[0]
+            if route.startswith("/api/"):
+                if not self._token_ok():
+                    return
             if route == "/api/config":
                 body = json_bytes(
                     {
@@ -741,13 +778,15 @@ def make_handler(config: Config):
             if body is None:
                 self._missing()
                 return
-            self._send(200, body, page[1])
+            self._send(200, render_page(body, page[0], config.token), page[1])
 
         def do_POST(self) -> None:
             if not self._allowed():
                 return
             route = self.path.split("?", 1)[0]
             rid = request_id(self.headers.get("X-Request-Id"))
+            if route.startswith("/api/") and not self._token_ok(rid):
+                return
             if route != "/api/chat":
                 self._missing()
                 return
@@ -784,6 +823,7 @@ def make_handler(config: Config):
             status, body = outcome
             self._send(status, body, JSON, rid)
 
+    Handler.hub_token = config.token
     return Handler
 
 

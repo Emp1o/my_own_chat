@@ -2,6 +2,7 @@
 <html lang="ru">
 <head>
   <meta charset="utf-8">
+  <meta name="hub-token" content="">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Домашний хаб</title>
   <meta name="description" content="Локальный чат с моделью Ollama на домашнем Windows, через Tailscale.">
@@ -58,7 +59,15 @@
     </noscript>
   </div>
   <script>
+    const hubMeta = document.querySelector('meta[name="hub-token"]');
+    const hubToken = hubMeta ? hubMeta.content : "";
     const USER_LABEL = "Вы";
+
+    function withToken(headers) {
+      const next = Object.assign({}, headers || {});
+      next["X-Hub-Token"] = hubToken;
+      return next;
+    }
     const log = document.getElementById("log");
     const empty = document.getElementById("empty");
     const form = document.getElementById("form");
@@ -274,7 +283,7 @@
       try {
         const response = await fetch("/api/chat", {
           method: "POST",
-          headers: { "Content-Type": "application/json", "X-Request-Id": String(id) },
+          headers: withToken({ "Content-Type": "application/json", "X-Request-Id": String(id) }),
           body: JSON.stringify({ model, messages }),
           signal: controller.signal,
         });
@@ -284,6 +293,12 @@
         let data = {};
         try { data = await response.json(); } catch { data = {}; }
         if (!currentTurn(id)) return;
+        if (response.status === 401) {
+          messages.pop();
+          restoreText(text);
+          failHint("Хаб перезапущен. Обновите страницу. Текст снова в поле.");
+          return;
+        }
         if (!response.ok) {
           messages.pop();
           restoreText(text);
@@ -320,7 +335,7 @@
       const controller = new AbortController();
       const timer = setTimeout(() => controller.abort(), 8000);
       try {
-        const response = await fetch("/api/health", { signal: controller.signal });
+        const response = await fetch("/api/health", { headers: withToken(), signal: controller.signal });
         if (!response.ok) throw new Error("health");
         const data = await response.json();
         linkStatus.textContent = statusText(backendText, lmBackendText, data.backend)
@@ -336,7 +351,7 @@
 
     async function loadConfig() {
       try {
-        const response = await fetch("/api/config");
+        const response = await fetch("/api/config", { headers: withToken() });
         if (!response.ok) throw new Error("config");
         const data = await response.json();
         provider = data.provider === "lmstudio" ? "lmstudio" : "ollama";

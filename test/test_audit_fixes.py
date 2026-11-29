@@ -978,6 +978,14 @@ class HubTokenTests(GuardFixture):
         self.assertNotIn(self.config.token.encode(), body)
 
 
+class OriginPortTests(unittest.TestCase):
+    def test_short_leading_zero_is_not_the_listen_port(self) -> None:
+        self.assertFalse(server.origin_header_ok("http://127.0.0.1:08765", 8765))
+        self.assertFalse(server.origin_header_ok("http://localhost:08765", 8765))
+        self.assertTrue(server.origin_header_ok("http://127.0.0.1:8765", 8765))
+        self.assertTrue(server.origin_header_ok("http://localhost:8765", 8765))
+
+
 class PageCopyTests(unittest.TestCase):
     def test_backend_error_has_its_own_sentence(self) -> None:
         text = (ROOT / "index.html").read_text(encoding="utf-8")

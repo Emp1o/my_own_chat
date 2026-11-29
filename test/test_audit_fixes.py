@@ -7,6 +7,7 @@ Upstream error bodies must come back as short JSON, without the prompt.
 from __future__ import annotations
 
 import contextlib
+import inspect
 import io
 import json
 import socket
@@ -467,6 +468,10 @@ class BadClientJsonTests(GuardFixture):
         self.assertEqual(json.loads(body)["error"], "bad json")
         self.assertNotIn("Traceback", self.stderr)
         self.assertEqual(CountingUpstream.hits, 0)
+
+    def test_chat_post_does_not_catch_recursion_again(self) -> None:
+        source = inspect.getsource(server.make_handler)
+        self.assertNotIn("RecursionError", source)
 
 
 class UpstreamErrorTests(GuardFixture):

@@ -799,9 +799,6 @@ def make_handler(config: Config):
             try:
                 raw = read_body(self.rfile, self.headers.get("Content-Length"))
                 payload = chat_body(raw, config.model, config.provider)
-            except RecursionError:
-                self._reject(ValueError("bad json"), rid)
-                return
             except ValueError as err:
                 self._reject(err, rid)
                 return

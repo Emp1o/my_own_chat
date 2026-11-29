@@ -906,6 +906,15 @@ class PageCopyTests(unittest.TestCase):
             text,
         )
 
+    def test_page_reads_reply_not_message_content(self) -> None:
+        text = (ROOT / "index.html").read_text(encoding="utf-8")
+        self.assertIn(
+            'const reply = typeof data.reply === "string" ? data.reply : "";',
+            text,
+        )
+        self.assertNotIn("data.message", text)
+        self.assertNotIn("message.content", text)
+
     def test_readme_names_the_two_open_addresses(self) -> None:
         text = (ROOT / "README.md").read_text(encoding="utf-8")
         self.assertIn(

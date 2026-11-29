@@ -436,13 +436,15 @@ def origin_header_ok(value: str | None, port: int) -> bool:
     host = (parts.hostname or "").lower()
     if host not in {"127.0.0.1", "localhost"}:
         return False
-    try:
-        seen = parts.port
-    except ValueError:
+    rest = parts.netloc.lower()[len(host):]
+    if rest == "":
+        return port == 80
+    if not rest.startswith(":"):
         return False
-    if seen is None:
-        seen = 80
-    return seen == port
+    raw_port = rest[1:]
+    if not raw_port.isdigit() or raw_port != str(int(raw_port)):
+        return False
+    return int(raw_port) == port
 
 
 def local_request_ok(headers, port: int) -> bool:

@@ -776,6 +776,39 @@ class HubTokenTests(GuardFixture):
         self.assertNotIn(self.config.token, shown)
         self.assertNotIn("token=", shown)
 
+    def test_leading_zero_port_is_forbidden(self) -> None:
+        padded = f"0{self.port}"
+        CountingUpstream.hits = 0
+        status, _, body = self.call(
+            "POST",
+            "/api/chat",
+            CHAT,
+            {
+                "Host": f"127.0.0.1:{padded}",
+                "Content-Type": "application/json",
+                "X-Hub-Token": self.config.token,
+            },
+            token=False,
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(json.loads(body), {"error": "forbidden"})
+        self.assertEqual(CountingUpstream.hits, 0)
+        status, _, body = self.call(
+            "POST",
+            "/api/chat",
+            CHAT,
+            {
+                "Host": f"127.0.0.1:{self.port}",
+                "Origin": f"http://127.0.0.1:{padded}",
+                "Content-Type": "application/json",
+                "X-Hub-Token": self.config.token,
+            },
+            token=False,
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(json.loads(body), {"error": "forbidden"})
+        self.assertEqual(CountingUpstream.hits, 0)
+
     def test_two_servers_mint_different_tokens(self) -> None:
         other = server.Config(
             ollama_base=self.config.ollama_base,

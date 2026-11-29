@@ -436,13 +436,21 @@ def origin_header_ok(value: str | None, port: int) -> bool:
     host = (parts.hostname or "").lower()
     if host not in {"127.0.0.1", "localhost"}:
         return False
-    try:
-        seen = parts.port
-    except ValueError:
+    rest = parts.netloc.lower()[len(host):]
+    if rest == "":
+        return port == 80
+    if not rest.startswith(":"):
         return False
-    if seen is None:
-        seen = 80
-    return seen == port
+    raw_port = rest[1:]
+    if (
+        not raw_port.isascii()
+        or not raw_port.isdigit()
+        or len(raw_port) > 5
+    ):
+        return False
+    if raw_port != str(int(raw_port)):
+        return False
+    return int(raw_port) == port
 
 
 def local_request_ok(headers, port: int) -> bool:
@@ -571,12 +579,12 @@ class UpstreamCall:
 
 def limited_response(resp: http.client.HTTPResponse) -> tuple[int, bytes]:
     if 300 <= resp.status < 400:
-        return 502, error_bytes("unreachable")
+        return 502, error_bytes("bad_reply")
     data = resp.read(MAX_BODY + 1)
     if len(data) > MAX_BODY:
-        return 502, error_bytes("unreachable")
+        return 502, error_bytes("bad_reply")
     if resp.status >= 400 and not data:
-        return resp.status, error_bytes("unreachable")
+        return resp.status, b""
     return resp.status, data
 
 
@@ -584,6 +592,32 @@ def transport_error(err: OSError) -> tuple[int, bytes]:
     code = failure_code(err)
     status = 504 if code == "timeout" else 502
     return status, error_bytes(code)
+
+
+def error_field(body: bytes) -> str | None:
+    try:
+        data = json.loads(body)
+    except (UnicodeError, json.JSONDecodeError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    err = data.get("error")
+    if isinstance(err, str):
+        return err
+    if isinstance(err, dict):
+        message = err.get("message")
+        if isinstance(message, str):
+            return message
+    return None
+
+
+def ollama_names_a_missing_model(text: str) -> bool:
+    prefix = "model '"
+    suffix = "' not found"
+    if not text.startswith(prefix) or not text.endswith(suffix):
+        return False
+    model_id = text[len(prefix):-len(suffix)]
+    return bool(model_id) and MODEL_RE.fullmatch(model_id) is not None
 
 
 def ollama_public_error(body: bytes) -> str:
@@ -597,55 +631,67 @@ def ollama_public_error(body: bytes) -> str:
     if not isinstance(err, str):
         return "backend_error"
     text = err.strip()
-    if text in BACKEND_CODES or text == "model not found":
+    if text == "model not found" or ollama_names_a_missing_model(text):
+        return "model_not_found"
+    if text in BACKEND_CODES:
         return text
-    prefix = "model '"
-    suffix = "' not found"
-    if text.startswith(prefix) and text.endswith(suffix):
-        model_id = text[len(prefix):-len(suffix)]
-        if model_id and MODEL_RE.fullmatch(model_id):
-            return text
     return "backend_error"
 
 
 def ollama_reply(status: int, body: bytes) -> tuple[int, bytes]:
     if status != 200:
+        if not body or error_field(body) == "bad_reply":
+            return 502, error_bytes("bad_reply")
         return status, error_bytes(ollama_public_error(body))
     try:
         data = json.loads(body.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError, RecursionError):
-        return 502, error_bytes("unreachable")
+        return 502, error_bytes("bad_reply")
     message = data.get("message") if isinstance(data, dict) else None
     content = message.get("content") if isinstance(message, dict) else None
-    if not isinstance(content, str):
+    if not isinstance(content, str) or not content.strip():
         if isinstance(data, dict) and "error" in data:
             return 502, error_bytes(ollama_public_error(body))
-        return 502, error_bytes("unreachable")
-    return 200, body
+        return 502, error_bytes("backend_error")
+    return 200, json_bytes({"reply": content})
+
+
+def lmstudio_names_a_missing_model(body: bytes) -> bool:
+    text = error_field(body)
+    if text is None:
+        return False
+    folded = text.casefold()
+    if "model not found" in folded or "no model loaded" in folded:
+        return True
+    return "model" in folded and ("not loaded" in folded or "not found" in folded)
 
 
 def lmstudio_reply(status: int, body: bytes) -> tuple[int, bytes]:
     if status != 200:
-        code = None
-        try:
-            parsed = json.loads(body).get("error")
-        except (UnicodeError, json.JSONDecodeError, AttributeError, RecursionError):
-            parsed = None
-        if isinstance(parsed, str) and parsed in BACKEND_CODES:
-            code = parsed
-        return status, error_bytes(code or "unreachable")
+        parsed = error_field(body)
+        if (
+            status in {502, 504}
+            and isinstance(parsed, str)
+            and parsed in BACKEND_CODES
+        ):
+            return status, error_bytes(parsed)
+        if parsed == "bad_reply":
+            return 502, error_bytes("bad_reply")
+        if status == 404 and lmstudio_names_a_missing_model(body):
+            return status, error_bytes("model_not_loaded")
+        return status, error_bytes("studio_error")
     try:
         data = json.loads(body.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError, RecursionError):
-        return 502, error_bytes("unreachable")
+        return 502, error_bytes("bad_reply")
     choices = data.get("choices") if isinstance(data, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
-        return 502, error_bytes("unreachable")
+        return 502, error_bytes("backend_error")
     message = choices[0].get("message")
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str) or not content.strip():
-        return 502, error_bytes("unreachable")
-    return 200, json_bytes({"message": {"role": "assistant", "content": content}})
+        return 502, error_bytes("backend_error")
+    return 200, json_bytes({"reply": content})
 
 
 def probe_backend(base: str, path: str = "/api/tags") -> str:
@@ -797,9 +843,6 @@ def make_handler(config: Config):
             try:
                 raw = read_body(self.rfile, self.headers.get("Content-Length"))
                 payload = chat_body(raw, config.model, config.provider)
-            except RecursionError:
-                self._reject(ValueError("bad json"), rid)
-                return
             except ValueError as err:
                 self._reject(err, rid)
                 return

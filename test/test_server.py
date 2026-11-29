@@ -155,7 +155,7 @@ class ProxyTests(ProxyFixture, unittest.TestCase):
         status, content_type, body = http_call(self.port, "/api/chat", payload)
         self.assertEqual(status, 200)
         self.assertIn("application/json", content_type)
-        self.assertEqual(json.loads(body)["message"]["content"], "привет")
+        self.assertEqual(json.loads(body)["reply"], "привет")
         sent = json.loads(RecordingOllama.last)
         self.assertEqual(sent["model"], "qwen2.5:1.5b")
         self.assertFalse(sent["stream"])
@@ -202,8 +202,8 @@ class ProxyTests(ProxyFixture, unittest.TestCase):
         RecordingOllama.payload = b""
         payload = b'{"messages":[{"role":"user","content":"x"}]}'
         status, _, body = http_call(self.port, "/api/chat", payload)
-        self.assertEqual(status, 500)
-        self.assertTrue(body)
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
 
     def test_upstream_http_error_is_passed_through(self) -> None:
         RecordingOllama.status = 404
@@ -211,7 +211,7 @@ class ProxyTests(ProxyFixture, unittest.TestCase):
         payload = b'{"messages":[{"role":"user","content":"x"}]}'
         status, _, body = http_call(self.port, "/api/chat", payload)
         self.assertEqual(status, 404)
-        self.assertEqual(json.loads(body)["error"], "model not found")
+        self.assertEqual(json.loads(body)["error"], "model_not_found")
 
     def test_other_network_failures_stay_generic(self) -> None:
         self.assertEqual(server.failure_code(OSError("network is unreachable")), "unreachable")
@@ -546,7 +546,8 @@ class SecurityTests(ProxyFixture, unittest.TestCase):
             stop(proxy, proxy_thread)
             stop(bounce, bounce_thread)
             stop(secret, secret_thread)
-        self.assertNotEqual(status, 200)
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
         self.assertEqual(hits["n"], 0)
         self.assertNotIn(b"secret", body)
 
@@ -995,7 +996,7 @@ class LmStudioTests(unittest.TestCase):
             stop(proxy, proxy_thread)
             stop(upstream, upstream_thread)
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["message"]["content"], "привет")
+        self.assertEqual(json.loads(body)["reply"], "привет")
         self.assertNotIn(b"scratch", body)
         self.assertNotIn(b"8.8.8.8", body)
         sent = json.loads(RecordingStudio.last)
@@ -1026,8 +1027,51 @@ class LmStudioTests(unittest.TestCase):
             stop(proxy, proxy_thread)
             stop(upstream, upstream_thread)
         self.assertEqual(status, 502)
-        self.assertEqual(json.loads(body)["error"], "unreachable")
+        self.assertEqual(json.loads(body)["error"], "backend_error")
         self.assertNotIn(b"hidden-chain", body)
+
+    def test_success_reply_drops_studio_extras(self) -> None:
+        RecordingStudio.status = 200
+        RecordingStudio.payload = json.dumps(
+            {
+                "choices": [
+                    {"message": {"role": "assistant", "content": "hi", "reasoning": "scratch"}}
+                ],
+                "usage": {"total_tokens": 9},
+            }
+        ).encode()
+        upstream, upstream_thread = listen(RecordingStudio)
+        proxy, proxy_thread = listen(server.make_handler(lm_config(upstream.server_address[1])))
+        try:
+            status, _, body = http_call(
+                proxy.server_address[1],
+                "/api/chat",
+                b'{"messages":[{"role":"user","content":"x"}]}',
+            )
+        finally:
+            stop(proxy, proxy_thread)
+            stop(upstream, upstream_thread)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"reply": "hi"})
+        self.assertNotIn(b"scratch", body)
+        self.assertNotIn(b"total_tokens", body)
+
+    def test_empty_lmstudio_content_is_backend_error(self) -> None:
+        RecordingStudio.status = 200
+        RecordingStudio.payload = openai_reply("", "")
+        upstream, upstream_thread = listen(RecordingStudio)
+        proxy, proxy_thread = listen(server.make_handler(lm_config(upstream.server_address[1])))
+        try:
+            status, _, body = http_call(
+                proxy.server_address[1],
+                "/api/chat",
+                b'{"messages":[{"role":"user","content":"x"}]}',
+            )
+        finally:
+            stop(proxy, proxy_thread)
+            stop(upstream, upstream_thread)
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "backend_error"})
 
     def test_upstream_error_does_not_echo_the_prompt(self) -> None:
         secret = "session-secret-phrase"
@@ -1047,7 +1091,7 @@ class LmStudioTests(unittest.TestCase):
             stop(proxy, proxy_thread)
             stop(upstream, upstream_thread)
         self.assertEqual(status, 500)
-        self.assertEqual(json.loads(body)["error"], "unreachable")
+        self.assertEqual(json.loads(body)["error"], "studio_error")
         self.assertNotIn(secret.encode(), body)
         self.assertNotIn(secret, captured.getvalue())
 
@@ -1130,6 +1174,7 @@ class LmStudioTests(unittest.TestCase):
             stop(bounce, bounce_thread)
             stop(secret, secret_thread)
         self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
         self.assertEqual(hits["n"], 0)
         self.assertNotIn(b"secret", body)
 
@@ -1295,7 +1340,7 @@ class LmStudioTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(echoed, "17")
         self.assertNotIn(b"cancel-me", body)
-        self.assertEqual(json.loads(body)["message"]["content"], "дальше")
+        self.assertEqual(json.loads(body)["reply"], "дальше")
 
 
 if __name__ == "__main__":

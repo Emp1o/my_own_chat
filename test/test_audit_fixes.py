@@ -329,7 +329,7 @@ class LocalRequestTests(GuardFixture):
                 )
                 self.assertEqual(status, 200)
                 self.assertEqual(headers.get("x-request-id"), "4")
-                self.assertEqual(json.loads(body)["message"]["content"], "ok")
+                self.assertEqual(json.loads(body)["reply"], "ok")
                 self.assertEqual(CountingUpstream.hits, 1)
 
     def test_portless_host_still_works(self) -> None:
@@ -340,7 +340,7 @@ class LocalRequestTests(GuardFixture):
             {"Host": "127.0.0.1", "Content-Type": "application/json"},
         )
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["message"]["content"], "ok")
+        self.assertEqual(json.loads(body)["reply"], "ok")
         self.assertEqual(CountingUpstream.hits, 1)
 
     def test_missing_origin_still_works(self) -> None:
@@ -355,7 +355,7 @@ class LocalRequestTests(GuardFixture):
         )
         self.assertEqual(status, 200)
         self.assertIsNone(headers.get("access-control-allow-origin"))
-        self.assertEqual(json.loads(body)["message"]["content"], "ok")
+        self.assertEqual(json.loads(body)["reply"], "ok")
         self.assertEqual(CountingUpstream.hits, 1)
 
     def test_config_port_is_not_the_listen_port(self) -> None:
@@ -414,7 +414,7 @@ class BadClientJsonTests(GuardFixture):
             b'{"model":null,"messages":[{"role":"user","content":"hi"}]}'
         )
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["message"]["content"], "ok")
+        self.assertEqual(json.loads(body)["reply"], "ok")
         self.assertEqual(CountingUpstream.hits, 1)
         sent = json.loads(CountingUpstream.last)
         self.assertEqual(sent["model"], "qwen2.5:1.5b")
@@ -467,7 +467,6 @@ class BadClientJsonTests(GuardFixture):
         self.assertEqual(json.loads(body)["error"], "bad json")
         self.assertNotIn("Traceback", self.stderr)
         self.assertEqual(CountingUpstream.hits, 0)
-
 
 class UpstreamErrorTests(GuardFixture):
     def _chat(self):
@@ -525,7 +524,8 @@ class UpstreamErrorTests(GuardFixture):
         ).encode()
         status, _, body = self._chat()
         self.assertEqual(status, 404)
-        self.assertEqual(json.loads(body), {"error": "model not found"})
+        self.assertEqual(json.loads(body), {"error": "model_not_found"})
+        self.assertNotIn(b"model not found", body)
         self.assertNotIn(SECRET.encode(), body)
 
     def test_model_id_error_is_kept_and_a_sentence_is_not(self) -> None:
@@ -533,7 +533,8 @@ class UpstreamErrorTests(GuardFixture):
         CountingUpstream.payload = b'{"error":"model \'qwen2.5:1.5b\' not found"}'
         status, _, body = self._chat()
         self.assertEqual(status, 404)
-        self.assertEqual(json.loads(body)["error"], "model 'qwen2.5:1.5b' not found")
+        self.assertEqual(json.loads(body), {"error": "model_not_found"})
+        self.assertNotIn(b"qwen2.5:1.5b", body)
         CountingUpstream.hits = 0
         CountingUpstream.payload = json.dumps(
             {"error": f"please repeat {SECRET}"}
@@ -556,7 +557,7 @@ class UpstreamErrorTests(GuardFixture):
         status, headers, body = self._chat()
         self.assertEqual(status, 502)
         self.assertIn("application/json", headers.get("content-type", ""))
-        self.assertEqual(json.loads(body)["error"], "unreachable")
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
         self.assertNotIn(SECRET.encode(), body)
 
     def test_non_string_content_is_not_forwarded(self) -> None:
@@ -566,8 +567,37 @@ class UpstreamErrorTests(GuardFixture):
         ).encode()
         status, _, body = self._chat()
         self.assertEqual(status, 502)
-        self.assertEqual(json.loads(body)["error"], "unreachable")
+        self.assertEqual(json.loads(body)["error"], "backend_error")
         self.assertNotIn(SECRET.encode(), body)
+
+    def test_success_reply_drops_ollama_service_fields(self) -> None:
+        CountingUpstream.status = 200
+        CountingUpstream.payload = json.dumps(
+            {
+                "model": "qwen2.5:1.5b",
+                "message": {"role": "assistant", "content": "hi"},
+                "total_duration": 9,
+                "eval_count": 3,
+            }
+        ).encode()
+        status, _, body = self._chat()
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"reply": "hi"})
+        self.assertNotIn(b"total_duration", body)
+        self.assertNotIn(b"eval_count", body)
+
+    def test_empty_ollama_content_is_backend_error(self) -> None:
+        for payload in (
+            b'{"message":{"role":"assistant","content":""}}',
+            b'{"message":{"role":"assistant","content":"  "}}',
+            b'{"message":{"role":"assistant"}}',
+        ):
+            with self.subTest(payload=payload):
+                CountingUpstream.status = 200
+                CountingUpstream.payload = payload
+                status, _, body = self._chat()
+                self.assertEqual(status, 502)
+                self.assertEqual(json.loads(body), {"error": "backend_error"})
 
     def test_health_object_error_stays_json(self) -> None:
         CountingUpstream.status = 401
@@ -590,7 +620,7 @@ class LmStudioErrorTests(unittest.TestCase):
             400, json.dumps({"error": {"message": SECRET}}).encode()
         )
         self.assertEqual(status, 400)
-        self.assertEqual(json.loads(body), {"error": "unreachable"})
+        self.assertEqual(json.loads(body), {"error": "studio_error"})
         self.assertNotIn(SECRET.encode(), body)
 
     def test_http_object_error_hides_the_prompt(self) -> None:
@@ -628,10 +658,99 @@ class LmStudioErrorTests(unittest.TestCase):
             stop(proxy, proxy_thread)
             stop(upstream, upstream_thread)
         self.assertEqual(status, 400)
-        self.assertEqual(json.loads(body), {"error": "unreachable"})
+        self.assertEqual(json.loads(body), {"error": "studio_error"})
         self.assertNotIn(SECRET.encode(), body)
         self.assertNotIn("Traceback", stderr.getvalue())
         self.assertEqual(CountingUpstream.hits, 1)
+
+    def test_http_404_is_model_not_loaded(self) -> None:
+        CountingUpstream.hits = 0
+        CountingUpstream.status = 404
+        CountingUpstream.payload = json.dumps(
+            {"error": {"message": f"model {SECRET} is not loaded"}}
+        ).encode()
+        upstream, upstream_thread = listen(CountingUpstream)
+        cfg = server.Config(
+            ollama_base="",
+            model="qwen/qwen3.5-9b",
+            host="127.0.0.1",
+            port=8765,
+            root=ROOT,
+            provider="lmstudio",
+            lmstudio_base=f"http://127.0.0.1:{upstream.server_address[1]}",
+        )
+        proxy, proxy_thread = listen(server.make_handler(cfg))
+        port = proxy.server_address[1]
+        try:
+            status, _, body = raw_call(
+                port,
+                "POST",
+                "/api/chat",
+                CHAT,
+                {
+                    "Host": f"127.0.0.1:{port}",
+                    "Origin": f"http://127.0.0.1:{port}",
+                    "Content-Type": "application/json",
+                    "X-Hub-Token": cfg.token,
+                },
+            )
+        finally:
+            stop(proxy, proxy_thread)
+            stop(upstream, upstream_thread)
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(body), {"error": "model_not_loaded"})
+        self.assertNotIn(SECRET.encode(), body)
+        self.assertEqual(CountingUpstream.hits, 1)
+
+    def test_http_500_is_a_studio_error(self) -> None:
+        status, body = server.lmstudio_reply(500, f"blew up {SECRET}".encode())
+        self.assertEqual(status, 500)
+        self.assertEqual(json.loads(body), {"error": "studio_error"})
+        self.assertNotIn(SECRET.encode(), body)
+        status, body = server.lmstudio_reply(500, server.error_bytes("unreachable"))
+        self.assertEqual(status, 500)
+        self.assertEqual(json.loads(body), {"error": "studio_error"})
+        status, body = server.lmstudio_reply(404, server.error_bytes("unreachable"))
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(body), {"error": "studio_error"})
+
+    def test_model_404_is_not_loaded_and_hides_the_text(self) -> None:
+        samples = (
+            b'{"error":"model not found"}',
+            b'{"error":"No model loaded"}',
+            b'{"error":{"message":"model qwen/qwen3.5-9b is not loaded"}}',
+        )
+        for raw in samples:
+            with self.subTest(raw=raw):
+                status, body = server.lmstudio_reply(404, raw)
+                self.assertEqual(status, 404)
+                self.assertEqual(json.loads(body), {"error": "model_not_loaded"})
+                self.assertNotIn(b"qwen", body)
+                self.assertNotIn(b"not found", body)
+                self.assertNotIn(b"not loaded", body)
+
+    def test_other_404s_are_studio_errors(self) -> None:
+        samples = (
+            b"",
+            b"Cannot POST /v1/chat/completions",
+            b"<html><body>model not found</body></html>",
+            b'{"error":"not found"}',
+        )
+        for raw in samples:
+            with self.subTest(raw=raw[:24]):
+                status, body = server.lmstudio_reply(404, raw)
+                self.assertEqual(status, 404)
+                self.assertEqual(json.loads(body), {"error": "studio_error"})
+                self.assertNotIn(b"Cannot POST", body)
+                self.assertNotIn(b"<html>", body)
+                self.assertNotIn(b"not found", body)
+
+    def test_connection_failures_stay_unreachable(self) -> None:
+        for status_code, name in ((502, "refused"), (504, "timeout"), (502, "unreachable"), (502, "name")):
+            with self.subTest(name=name):
+                status, body = server.lmstudio_reply(status_code, server.error_bytes(name))
+                self.assertEqual(status, status_code)
+                self.assertEqual(json.loads(body), {"error": name})
 
 
 def closed_port() -> int:
@@ -718,7 +837,7 @@ class HubTokenTests(GuardFixture):
         CountingUpstream.hits = 0
         status, _, body = self._api("POST", "/api/chat", CHAT, self.config.token)
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["message"]["content"], "ok")
+        self.assertEqual(json.loads(body)["reply"], "ok")
         self.assertEqual(CountingUpstream.hits, 1)
         health, _, health_body = self._api("GET", "/api/health", None, self.config.token)
         self.assertEqual(health, 200)
@@ -776,6 +895,69 @@ class HubTokenTests(GuardFixture):
         self.assertNotIn(self.config.token, shown)
         self.assertNotIn("token=", shown)
 
+    def test_leading_zero_port_is_forbidden(self) -> None:
+        padded = f"0{self.port}"
+        CountingUpstream.hits = 0
+        status, _, body = self.call(
+            "POST",
+            "/api/chat",
+            CHAT,
+            {
+                "Host": f"127.0.0.1:{padded}",
+                "Content-Type": "application/json",
+                "X-Hub-Token": self.config.token,
+            },
+            token=False,
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(json.loads(body), {"error": "forbidden"})
+        self.assertEqual(CountingUpstream.hits, 0)
+        status, _, body = self.call(
+            "POST",
+            "/api/chat",
+            CHAT,
+            {
+                "Host": f"127.0.0.1:{self.port}",
+                "Origin": f"http://127.0.0.1:{padded}",
+                "Content-Type": "application/json",
+                "X-Hub-Token": self.config.token,
+            },
+            token=False,
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(json.loads(body), {"error": "forbidden"})
+        self.assertEqual(CountingUpstream.hits, 0)
+
+    def test_odd_origin_ports_are_forbidden(self) -> None:
+        origins = (
+            f"http://127.0.0.1:0{self.port}",
+            "http://127.0.0.1:¹²",
+            "http://127.0.0.1:" + ("9" * 5000),
+            "http://127.0.0.1",
+            "http://localhost",
+            f"http://127.0.0.1:+{self.port}",
+            f"http://localhost:+{self.port}",
+        )
+        for origin in origins:
+            with self.subTest(origin=origin[:48]):
+                CountingUpstream.hits = 0
+                status, _, body = self.call(
+                    "POST",
+                    "/api/chat",
+                    CHAT,
+                    {
+                        "Host": f"127.0.0.1:{self.port}",
+                        "Origin": origin,
+                        "Content-Type": "application/json",
+                        "X-Hub-Token": self.config.token,
+                    },
+                    token=False,
+                )
+                self.assertEqual(status, 403, origin[:48])
+                self.assertEqual(json.loads(body), {"error": "forbidden"})
+                self.assertNotIn("Traceback", self.stderr)
+                self.assertEqual(CountingUpstream.hits, 0)
+
     def test_two_servers_mint_different_tokens(self) -> None:
         other = server.Config(
             ollama_base=self.config.ollama_base,
@@ -827,15 +1009,111 @@ class HubTokenTests(GuardFixture):
         self.assertNotIn(self.config.token.encode(), body)
 
 
+class _UpstreamBody:
+    def __init__(self, status: int, data: bytes) -> None:
+        self.status = status
+        self._data = data
+
+    def read(self, limit: int) -> bytes:
+        return self._data[:limit]
+
+
+class BadReplyTests(unittest.TestCase):
+    def test_redirect_and_oversize_are_bad_replies(self) -> None:
+        status, body = server.limited_response(_UpstreamBody(302, b"go-here"))
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
+        self.assertNotIn(b"go-here", body)
+        status, body = server.limited_response(_UpstreamBody(200, b"x" * (server.MAX_BODY + 1)))
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
+        self.assertNotIn(b"xxx", body)
+
+    def test_empty_ollama_error_is_bad_reply_and_transport_is_not(self) -> None:
+        status, body = server.ollama_reply(500, b"")
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
+        status, body = server.ollama_reply(200, b"")
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
+        status, body = server.ollama_reply(502, server.error_bytes("unreachable"))
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "unreachable"})
+        status, body = server.limited_response(_UpstreamBody(500, b""))
+        self.assertEqual(status, 500)
+        self.assertEqual(body, b"")
+
+    def test_lmstudio_garbled_success_is_bad_reply(self) -> None:
+        status, body = server.lmstudio_reply(200, b"<html>secret</html>")
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
+        self.assertNotIn(b"secret", body)
+        status, body = server.lmstudio_reply(200, b"")
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
+        status, body = server.lmstudio_reply(502, server.error_bytes("bad_reply"))
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
+        status, body = server.lmstudio_reply(502, server.error_bytes("unreachable"))
+        self.assertEqual(json.loads(body), {"error": "unreachable"})
+
+
+class OriginPortTests(unittest.TestCase):
+    def test_short_leading_zero_is_not_the_listen_port(self) -> None:
+        self.assertFalse(server.origin_header_ok("http://127.0.0.1:08765", 8765))
+        self.assertFalse(server.origin_header_ok("http://localhost:08765", 8765))
+        self.assertTrue(server.origin_header_ok("http://127.0.0.1:8765", 8765))
+        self.assertTrue(server.origin_header_ok("http://localhost:8765", 8765))
+
+
 class PageCopyTests(unittest.TestCase):
     def test_backend_error_has_its_own_sentence(self) -> None:
         text = (ROOT / "index.html").read_text(encoding="utf-8")
         self.assertIn(
-            'backend_error: "Модель ответила ошибкой. Проверьте память и логи Ollama. Текст снова в поле."',
+            'backend_error: "Модель ответила ошибкой. Подробности в логах Ollama. Текст снова в поле."',
             text,
         )
         self.assertIn(
             'unreachable: "Сеть до Ollama оборвалась. Проверьте Tailscale. Текст снова в поле."',
+            text,
+        )
+        chat, after_chat = text.split("const lmBackendText", 1)
+        health, studio = after_chat.split("const lmChatText", 1)
+        phrase = 'bad_reply: "Модель прислала непонятный ответ. Подробности в логах. Текст снова в поле."'
+        self.assertIn(phrase, chat)
+        self.assertNotIn("bad_reply", health)
+        self.assertIn(phrase, studio)
+        self.assertIn(
+            'model_not_found: "Модель не найдена в Ollama. Проверьте название модели в настройках. Текст снова в поле."',
+            chat,
+        )
+        self.assertNotIn("model_not_loaded", chat)
+        self.assertNotIn("логах LM Studio", chat)
+        self.assertIn(
+            'model_not_loaded: "Модель не загружена в LM Studio. Загрузите её и повторите. Текст снова в поле."',
+            studio,
+        )
+        self.assertIn(
+            'studio_error: "Модель ответила с ошибкой. Подробности в логах LM Studio. Текст снова в поле."',
+            studio,
+        )
+        self.assertNotIn("backend_error", studio)
+        self.assertIn(
+            'unreachable: "LM Studio не ответил. Текст снова в поле."',
+            studio,
+        )
+
+    def test_page_reads_reply_not_message_content(self) -> None:
+        text = (ROOT / "index.html").read_text(encoding="utf-8")
+        self.assertIn(
+            'const reply = typeof data.reply === "string" ? data.reply : "";',
+            text,
+        )
+        self.assertNotIn("data.message", text)
+        self.assertNotIn("message.content", text)
+
+    def test_readme_names_the_two_open_addresses(self) -> None:
+        text = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertIn(
+            "Открывай хаб как `http://127.0.0.1:<порт>` или `http://localhost:<порт>`; "
+            "`[::1]` и сетевое имя Mac (например `name.local`) дают 403: это защита, не ошибка.",
             text,
         )
 

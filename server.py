@@ -24,7 +24,7 @@ import socket
 import sys
 import threading
 import urllib.parse
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
@@ -89,7 +89,7 @@ class Config:
     root: Path
     provider: str = "ollama"
     lmstudio_base: str = ""
-    token: str = ""
+    token: str = field(default="", repr=False)
 
     def __post_init__(self) -> None:
         token = self.token if isinstance(self.token, str) else ""

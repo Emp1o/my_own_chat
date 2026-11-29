@@ -740,6 +740,42 @@ class HubTokenTests(GuardFixture):
         self.assertIn("Хаб перезапущен. Обновите страницу. Текст снова в поле.".encode(), body)
         self.assertIn("X-Hub-Token".encode(), body)
 
+    def test_foreign_host_without_token_is_forbidden_not_unauthorized(self) -> None:
+        CountingUpstream.hits = 0
+        status, _, body = self.call(
+            "POST",
+            "/api/chat",
+            CHAT,
+            {"Host": "evil.example", "Content-Type": "application/json"},
+            token=False,
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(json.loads(body), {"error": "forbidden"})
+        self.assertNotEqual(status, 401)
+        self.assertEqual(CountingUpstream.hits, 0)
+
+    def test_plain_body_without_token_is_unauthorized_not_unsupported(self) -> None:
+        CountingUpstream.hits = 0
+        status, _, body = self.call(
+            "POST",
+            "/api/chat",
+            CHAT,
+            {
+                "Host": f"127.0.0.1:{self.port}",
+                "Content-Type": "text/plain",
+            },
+            token=False,
+        )
+        self.assertEqual(status, 401)
+        self.assertEqual(json.loads(body), {"error": "bad token"})
+        self.assertNotEqual(status, 415)
+        self.assertEqual(CountingUpstream.hits, 0)
+
+    def test_token_is_hidden_from_config_repr(self) -> None:
+        shown = repr(self.config)
+        self.assertNotIn(self.config.token, shown)
+        self.assertNotIn("token=", shown)
+
     def test_two_servers_mint_different_tokens(self) -> None:
         other = server.Config(
             ollama_base=self.config.ollama_base,

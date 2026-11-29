@@ -1090,7 +1090,7 @@ class LmStudioTests(unittest.TestCase):
             stop(proxy, proxy_thread)
             stop(upstream, upstream_thread)
         self.assertEqual(status, 500)
-        self.assertEqual(json.loads(body)["error"], "unreachable")
+        self.assertEqual(json.loads(body)["error"], "studio_error")
         self.assertNotIn(secret.encode(), body)
         self.assertNotIn(secret, captured.getvalue())
 

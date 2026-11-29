@@ -620,7 +620,7 @@ class LmStudioErrorTests(unittest.TestCase):
             400, json.dumps({"error": {"message": SECRET}}).encode()
         )
         self.assertEqual(status, 400)
-        self.assertEqual(json.loads(body), {"error": "unreachable"})
+        self.assertEqual(json.loads(body), {"error": "studio_error"})
         self.assertNotIn(SECRET.encode(), body)
 
     def test_http_object_error_hides_the_prompt(self) -> None:
@@ -658,10 +658,68 @@ class LmStudioErrorTests(unittest.TestCase):
             stop(proxy, proxy_thread)
             stop(upstream, upstream_thread)
         self.assertEqual(status, 400)
-        self.assertEqual(json.loads(body), {"error": "unreachable"})
+        self.assertEqual(json.loads(body), {"error": "studio_error"})
         self.assertNotIn(SECRET.encode(), body)
         self.assertNotIn("Traceback", stderr.getvalue())
         self.assertEqual(CountingUpstream.hits, 1)
+
+    def test_http_404_is_model_not_loaded(self) -> None:
+        CountingUpstream.hits = 0
+        CountingUpstream.status = 404
+        CountingUpstream.payload = json.dumps(
+            {"error": {"message": f"model {SECRET} is not loaded"}}
+        ).encode()
+        upstream, upstream_thread = listen(CountingUpstream)
+        cfg = server.Config(
+            ollama_base="",
+            model="qwen/qwen3.5-9b",
+            host="127.0.0.1",
+            port=8765,
+            root=ROOT,
+            provider="lmstudio",
+            lmstudio_base=f"http://127.0.0.1:{upstream.server_address[1]}",
+        )
+        proxy, proxy_thread = listen(server.make_handler(cfg))
+        port = proxy.server_address[1]
+        try:
+            status, _, body = raw_call(
+                port,
+                "POST",
+                "/api/chat",
+                CHAT,
+                {
+                    "Host": f"127.0.0.1:{port}",
+                    "Origin": f"http://127.0.0.1:{port}",
+                    "Content-Type": "application/json",
+                    "X-Hub-Token": cfg.token,
+                },
+            )
+        finally:
+            stop(proxy, proxy_thread)
+            stop(upstream, upstream_thread)
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(body), {"error": "model_not_loaded"})
+        self.assertNotIn(SECRET.encode(), body)
+        self.assertEqual(CountingUpstream.hits, 1)
+
+    def test_http_500_is_a_studio_error(self) -> None:
+        status, body = server.lmstudio_reply(500, f"blew up {SECRET}".encode())
+        self.assertEqual(status, 500)
+        self.assertEqual(json.loads(body), {"error": "studio_error"})
+        self.assertNotIn(SECRET.encode(), body)
+        status, body = server.lmstudio_reply(500, server.error_bytes("unreachable"))
+        self.assertEqual(status, 500)
+        self.assertEqual(json.loads(body), {"error": "studio_error"})
+        status, body = server.lmstudio_reply(404, server.error_bytes("unreachable"))
+        self.assertEqual(status, 404)
+        self.assertEqual(json.loads(body), {"error": "model_not_loaded"})
+
+    def test_connection_failures_stay_unreachable(self) -> None:
+        for status_code, name in ((502, "refused"), (504, "timeout"), (502, "unreachable"), (502, "name")):
+            with self.subTest(name=name):
+                status, body = server.lmstudio_reply(status_code, server.error_bytes(name))
+                self.assertEqual(status, status_code)
+                self.assertEqual(json.loads(body), {"error": name})
 
 
 def closed_port() -> int:
@@ -931,9 +989,25 @@ class PageCopyTests(unittest.TestCase):
             'unreachable: "Сеть до Ollama оборвалась. Проверьте Tailscale. Текст снова в поле."',
             text,
         )
+        ollama, studio = text.split("const lmChatText", 1)
         self.assertIn(
             'model_not_found: "Модель не найдена в Ollama. Проверьте название модели в настройках. Текст снова в поле."',
-            text,
+            ollama,
+        )
+        self.assertNotIn("model_not_loaded", ollama)
+        self.assertNotIn("логах LM Studio", ollama)
+        self.assertIn(
+            'model_not_loaded: "Модель не загружена в LM Studio. Загрузите её и повторите. Текст снова в поле."',
+            studio,
+        )
+        self.assertIn(
+            'studio_error: "Модель ответила с ошибкой. Подробности в логах LM Studio. Текст снова в поле."',
+            studio,
+        )
+        self.assertNotIn("backend_error", studio)
+        self.assertIn(
+            'unreachable: "LM Studio не ответил. Текст снова в поле."',
+            studio,
         )
 
     def test_page_reads_reply_not_message_content(self) -> None:

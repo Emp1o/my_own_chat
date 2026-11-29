@@ -639,14 +639,20 @@ def ollama_reply(status: int, body: bytes) -> tuple[int, bytes]:
 
 def lmstudio_reply(status: int, body: bytes) -> tuple[int, bytes]:
     if status != 200:
-        code = None
+        parsed = None
         try:
             parsed = json.loads(body).get("error")
         except (UnicodeError, json.JSONDecodeError, AttributeError, RecursionError):
             parsed = None
-        if isinstance(parsed, str) and parsed in BACKEND_CODES:
-            code = parsed
-        return status, error_bytes(code or "unreachable")
+        if (
+            status in {502, 504}
+            and isinstance(parsed, str)
+            and parsed in BACKEND_CODES
+        ):
+            return status, error_bytes(parsed)
+        if status == 404:
+            return status, error_bytes("model_not_loaded")
+        return status, error_bytes("studio_error")
     try:
         data = json.loads(body.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError, RecursionError):

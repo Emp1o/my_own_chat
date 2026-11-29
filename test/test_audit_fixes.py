@@ -712,7 +712,38 @@ class LmStudioErrorTests(unittest.TestCase):
         self.assertEqual(json.loads(body), {"error": "studio_error"})
         status, body = server.lmstudio_reply(404, server.error_bytes("unreachable"))
         self.assertEqual(status, 404)
-        self.assertEqual(json.loads(body), {"error": "model_not_loaded"})
+        self.assertEqual(json.loads(body), {"error": "studio_error"})
+
+    def test_model_404_is_not_loaded_and_hides_the_text(self) -> None:
+        samples = (
+            b'{"error":"model not found"}',
+            b'{"error":"No model loaded"}',
+            b'{"error":{"message":"model qwen/qwen3.5-9b is not loaded"}}',
+        )
+        for raw in samples:
+            with self.subTest(raw=raw):
+                status, body = server.lmstudio_reply(404, raw)
+                self.assertEqual(status, 404)
+                self.assertEqual(json.loads(body), {"error": "model_not_loaded"})
+                self.assertNotIn(b"qwen", body)
+                self.assertNotIn(b"not found", body)
+                self.assertNotIn(b"not loaded", body)
+
+    def test_other_404s_are_studio_errors(self) -> None:
+        samples = (
+            b"",
+            b"Cannot POST /v1/chat/completions",
+            b"<html><body>model not found</body></html>",
+            b'{"error":"not found"}',
+        )
+        for raw in samples:
+            with self.subTest(raw=raw[:24]):
+                status, body = server.lmstudio_reply(404, raw)
+                self.assertEqual(status, 404)
+                self.assertEqual(json.loads(body), {"error": "studio_error"})
+                self.assertNotIn(b"Cannot POST", body)
+                self.assertNotIn(b"<html>", body)
+                self.assertNotIn(b"not found", body)
 
     def test_connection_failures_stay_unreachable(self) -> None:
         for status_code, name in ((502, "refused"), (504, "timeout"), (502, "unreachable"), (502, "name")):

@@ -656,6 +656,16 @@ def ollama_reply(status: int, body: bytes) -> tuple[int, bytes]:
     return 200, json_bytes({"reply": content})
 
 
+def lmstudio_names_a_missing_model(body: bytes) -> bool:
+    text = error_field(body)
+    if text is None:
+        return False
+    folded = text.casefold()
+    if "model not found" in folded or "no model loaded" in folded:
+        return True
+    return "model" in folded and ("not loaded" in folded or "not found" in folded)
+
+
 def lmstudio_reply(status: int, body: bytes) -> tuple[int, bytes]:
     if status != 200:
         parsed = error_field(body)
@@ -667,7 +677,7 @@ def lmstudio_reply(status: int, body: bytes) -> tuple[int, bytes]:
             return status, error_bytes(parsed)
         if parsed == "bad_reply":
             return 502, error_bytes("bad_reply")
-        if status == 404:
+        if status == 404 and lmstudio_names_a_missing_model(body):
             return status, error_bytes("model_not_loaded")
         return status, error_bytes("studio_error")
     try:

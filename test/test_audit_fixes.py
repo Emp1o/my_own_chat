@@ -557,7 +557,7 @@ class UpstreamErrorTests(GuardFixture):
         status, headers, body = self._chat()
         self.assertEqual(status, 502)
         self.assertIn("application/json", headers.get("content-type", ""))
-        self.assertEqual(json.loads(body)["error"], "unreachable")
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
         self.assertNotIn(SECRET.encode(), body)
 
     def test_non_string_content_is_not_forwarded(self) -> None:
@@ -978,6 +978,52 @@ class HubTokenTests(GuardFixture):
         self.assertNotIn(self.config.token.encode(), body)
 
 
+class _UpstreamBody:
+    def __init__(self, status: int, data: bytes) -> None:
+        self.status = status
+        self._data = data
+
+    def read(self, limit: int) -> bytes:
+        return self._data[:limit]
+
+
+class BadReplyTests(unittest.TestCase):
+    def test_redirect_and_oversize_are_bad_replies(self) -> None:
+        status, body = server.limited_response(_UpstreamBody(302, b"go-here"))
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
+        self.assertNotIn(b"go-here", body)
+        status, body = server.limited_response(_UpstreamBody(200, b"x" * (server.MAX_BODY + 1)))
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
+        self.assertNotIn(b"xxx", body)
+
+    def test_empty_ollama_error_is_bad_reply_and_transport_is_not(self) -> None:
+        status, body = server.ollama_reply(500, b"")
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
+        status, body = server.ollama_reply(200, b"")
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
+        status, body = server.ollama_reply(502, server.error_bytes("unreachable"))
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "unreachable"})
+        status, body = server.limited_response(_UpstreamBody(500, b""))
+        self.assertEqual(status, 500)
+        self.assertEqual(body, b"")
+
+    def test_lmstudio_garbled_success_is_bad_reply(self) -> None:
+        status, body = server.lmstudio_reply(200, b"<html>secret</html>")
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
+        self.assertNotIn(b"secret", body)
+        status, body = server.lmstudio_reply(200, b"")
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
+        status, body = server.lmstudio_reply(502, server.error_bytes("bad_reply"))
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
+        status, body = server.lmstudio_reply(502, server.error_bytes("unreachable"))
+        self.assertEqual(json.loads(body), {"error": "unreachable"})
+
+
 class OriginPortTests(unittest.TestCase):
     def test_short_leading_zero_is_not_the_listen_port(self) -> None:
         self.assertFalse(server.origin_header_ok("http://127.0.0.1:08765", 8765))
@@ -997,13 +1043,18 @@ class PageCopyTests(unittest.TestCase):
             'unreachable: "Сеть до Ollama оборвалась. Проверьте Tailscale. Текст снова в поле."',
             text,
         )
-        ollama, studio = text.split("const lmChatText", 1)
+        chat, after_chat = text.split("const lmBackendText", 1)
+        health, studio = after_chat.split("const lmChatText", 1)
+        phrase = 'bad_reply: "Модель прислала непонятный ответ. Подробности в логах. Текст снова в поле."'
+        self.assertIn(phrase, chat)
+        self.assertNotIn("bad_reply", health)
+        self.assertIn(phrase, studio)
         self.assertIn(
             'model_not_found: "Модель не найдена в Ollama. Проверьте название модели в настройках. Текст снова в поле."',
-            ollama,
+            chat,
         )
-        self.assertNotIn("model_not_loaded", ollama)
-        self.assertNotIn("логах LM Studio", ollama)
+        self.assertNotIn("model_not_loaded", chat)
+        self.assertNotIn("логах LM Studio", chat)
         self.assertIn(
             'model_not_loaded: "Модель не загружена в LM Studio. Загрузите её и повторите. Текст снова в поле."',
             studio,

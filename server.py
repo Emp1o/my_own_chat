@@ -579,12 +579,12 @@ class UpstreamCall:
 
 def limited_response(resp: http.client.HTTPResponse) -> tuple[int, bytes]:
     if 300 <= resp.status < 400:
-        return 502, error_bytes("unreachable")
+        return 502, error_bytes("bad_reply")
     data = resp.read(MAX_BODY + 1)
     if len(data) > MAX_BODY:
-        return 502, error_bytes("unreachable")
+        return 502, error_bytes("bad_reply")
     if resp.status >= 400 and not data:
-        return resp.status, error_bytes("unreachable")
+        return resp.status, b""
     return resp.status, data
 
 
@@ -592,6 +592,23 @@ def transport_error(err: OSError) -> tuple[int, bytes]:
     code = failure_code(err)
     status = 504 if code == "timeout" else 502
     return status, error_bytes(code)
+
+
+def error_field(body: bytes) -> str | None:
+    try:
+        data = json.loads(body)
+    except (UnicodeError, json.JSONDecodeError, RecursionError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    err = data.get("error")
+    if isinstance(err, str):
+        return err
+    if isinstance(err, dict):
+        message = err.get("message")
+        if isinstance(message, str):
+            return message
+    return None
 
 
 def ollama_names_a_missing_model(text: str) -> bool:
@@ -623,11 +640,13 @@ def ollama_public_error(body: bytes) -> str:
 
 def ollama_reply(status: int, body: bytes) -> tuple[int, bytes]:
     if status != 200:
+        if not body or error_field(body) == "bad_reply":
+            return 502, error_bytes("bad_reply")
         return status, error_bytes(ollama_public_error(body))
     try:
         data = json.loads(body.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError, RecursionError):
-        return 502, error_bytes("unreachable")
+        return 502, error_bytes("bad_reply")
     message = data.get("message") if isinstance(data, dict) else None
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str) or not content.strip():
@@ -639,24 +658,22 @@ def ollama_reply(status: int, body: bytes) -> tuple[int, bytes]:
 
 def lmstudio_reply(status: int, body: bytes) -> tuple[int, bytes]:
     if status != 200:
-        parsed = None
-        try:
-            parsed = json.loads(body).get("error")
-        except (UnicodeError, json.JSONDecodeError, AttributeError, RecursionError):
-            parsed = None
+        parsed = error_field(body)
         if (
             status in {502, 504}
             and isinstance(parsed, str)
             and parsed in BACKEND_CODES
         ):
             return status, error_bytes(parsed)
+        if parsed == "bad_reply":
+            return 502, error_bytes("bad_reply")
         if status == 404:
             return status, error_bytes("model_not_loaded")
         return status, error_bytes("studio_error")
     try:
         data = json.loads(body.decode("utf-8"))
     except (UnicodeError, json.JSONDecodeError, RecursionError):
-        return 502, error_bytes("unreachable")
+        return 502, error_bytes("bad_reply")
     choices = data.get("choices") if isinstance(data, dict) else None
     if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
         return 502, error_bytes("backend_error")

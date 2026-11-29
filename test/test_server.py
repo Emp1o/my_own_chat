@@ -202,8 +202,8 @@ class ProxyTests(ProxyFixture, unittest.TestCase):
         RecordingOllama.payload = b""
         payload = b'{"messages":[{"role":"user","content":"x"}]}'
         status, _, body = http_call(self.port, "/api/chat", payload)
-        self.assertEqual(status, 500)
-        self.assertTrue(body)
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
 
     def test_upstream_http_error_is_passed_through(self) -> None:
         RecordingOllama.status = 404
@@ -546,7 +546,8 @@ class SecurityTests(ProxyFixture, unittest.TestCase):
             stop(proxy, proxy_thread)
             stop(bounce, bounce_thread)
             stop(secret, secret_thread)
-        self.assertNotEqual(status, 200)
+        self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
         self.assertEqual(hits["n"], 0)
         self.assertNotIn(b"secret", body)
 
@@ -1173,6 +1174,7 @@ class LmStudioTests(unittest.TestCase):
             stop(bounce, bounce_thread)
             stop(secret, secret_thread)
         self.assertEqual(status, 502)
+        self.assertEqual(json.loads(body), {"error": "bad_reply"})
         self.assertEqual(hits["n"], 0)
         self.assertNotIn(b"secret", body)
 

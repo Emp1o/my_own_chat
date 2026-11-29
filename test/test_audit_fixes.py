@@ -141,11 +141,15 @@ class GuardFixture(unittest.TestCase):
         stop(self.proxy, self.proxy_thread)
         stop(self.upstream, self.upstream_thread)
 
-    def call(self, method, path, body=None, headers=None):
+    def call(self, method, path, body=None, headers=None, token=None):
+        fields = dict(headers or {})
+        if path.split("?", 1)[0].startswith("/api/") and token is not False:
+            if "X-Hub-Token" not in fields:
+                fields["X-Hub-Token"] = self.config.token if token is None else token
         stderr = io.StringIO()
         with contextlib.redirect_stderr(stderr):
             status, response_headers, response_body = raw_call(
-                self.port, method, path, body, headers
+                self.port, method, path, body, fields
             )
         self.stderr = stderr.getvalue()
         return status, response_headers, response_body
@@ -594,19 +598,16 @@ class LmStudioErrorTests(unittest.TestCase):
         CountingUpstream.status = 400
         CountingUpstream.payload = json.dumps({"error": {"message": SECRET}}).encode()
         upstream, upstream_thread = listen(CountingUpstream)
-        proxy, proxy_thread = listen(
-            server.make_handler(
-                server.Config(
-                    ollama_base="",
-                    model="qwen/qwen3.5-9b",
-                    host="127.0.0.1",
-                    port=8765,
-                    root=ROOT,
-                    provider="lmstudio",
-                    lmstudio_base=f"http://127.0.0.1:{upstream.server_address[1]}",
-                )
-            )
+        cfg = server.Config(
+            ollama_base="",
+            model="qwen/qwen3.5-9b",
+            host="127.0.0.1",
+            port=8765,
+            root=ROOT,
+            provider="lmstudio",
+            lmstudio_base=f"http://127.0.0.1:{upstream.server_address[1]}",
         )
+        proxy, proxy_thread = listen(server.make_handler(cfg))
         port = proxy.server_address[1]
         stderr = io.StringIO()
         try:
@@ -620,6 +621,7 @@ class LmStudioErrorTests(unittest.TestCase):
                         "Host": f"127.0.0.1:{port}",
                         "Origin": f"http://127.0.0.1:{port}",
                         "Content-Type": "application/json",
+                        "X-Hub-Token": cfg.token,
                     },
                 )
         finally:
@@ -650,7 +652,7 @@ class OfflineHealthTests(unittest.TestCase):
                 port,
                 "GET",
                 "/api/health",
-                headers={"Host": f"127.0.0.1:{port}"},
+                headers={"Host": f"127.0.0.1:{port}", "X-Hub-Token": cfg.token},
                 timeout=2,
             )
         finally:
@@ -686,6 +688,107 @@ class OfflineHealthTests(unittest.TestCase):
         )
         _, data = self._health(cfg)
         self.assertEqual(data["backend"], "refused")
+
+
+class HubTokenTests(GuardFixture):
+    def _api(self, method: str, path: str, body: bytes | None, token):
+        headers = {"Host": f"127.0.0.1:{self.port}"}
+        if body is not None:
+            headers["Content-Type"] = "application/json"
+        if token is not False:
+            headers["X-Hub-Token"] = token
+        return self.call(method, path, body, headers, token=False)
+
+    def test_missing_empty_and_wrong_tokens_stop_before_the_backend(self) -> None:
+        cases = (
+            ("POST", "/api/chat", CHAT),
+            ("GET", "/api/health", None),
+            ("GET", "/api/config", None),
+        )
+        for token in (False, "", "not-the-token"):
+            for method, path, body in cases:
+                with self.subTest(token=token, path=path):
+                    CountingUpstream.hits = 0
+                    status, _, resp = self._api(method, path, body, token)
+                    self.assertEqual(status, 401)
+                    self.assertEqual(json.loads(resp), {"error": "bad token"})
+                    self.assertEqual(CountingUpstream.hits, 0)
+
+    def test_valid_token_keeps_the_api(self) -> None:
+        CountingUpstream.hits = 0
+        status, _, body = self._api("POST", "/api/chat", CHAT, self.config.token)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body)["message"]["content"], "ok")
+        self.assertEqual(CountingUpstream.hits, 1)
+        health, _, health_body = self._api("GET", "/api/health", None, self.config.token)
+        self.assertEqual(health, 200)
+        self.assertEqual(json.loads(health_body)["proxy"], "ok")
+        cfg_status, _, cfg_body = self._api("GET", "/api/config", None, self.config.token)
+        self.assertEqual(cfg_status, 200)
+        self.assertEqual(json.loads(cfg_body)["model"], "qwen2.5:1.5b")
+
+    def test_served_page_carries_the_server_token(self) -> None:
+        status, _, body = self.call(
+            "GET",
+            "/",
+            headers={"Host": f"127.0.0.1:{self.port}"},
+            token=False,
+        )
+        self.assertEqual(status, 200)
+        needle = f'<meta name="hub-token" content="{self.config.token}">'.encode()
+        self.assertIn(needle, body)
+        self.assertIn("Хаб перезапущен. Обновите страницу. Текст снова в поле.".encode(), body)
+        self.assertIn("X-Hub-Token".encode(), body)
+
+    def test_two_servers_mint_different_tokens(self) -> None:
+        other = server.Config(
+            ollama_base=self.config.ollama_base,
+            model="qwen2.5:1.5b",
+            host="127.0.0.1",
+            port=8765,
+            root=ROOT,
+        )
+        self.assertNotEqual(self.config.token, other.token)
+        self.assertTrue(self.config.token)
+        self.assertTrue(other.token)
+
+    def test_bad_host_or_origin_rejects_a_valid_token(self) -> None:
+        CountingUpstream.hits = 0
+        status, _, body = self.call(
+            "POST",
+            "/api/chat",
+            CHAT,
+            {
+                "Host": "evil.example",
+                "Content-Type": "application/json",
+                "X-Hub-Token": self.config.token,
+            },
+            token=False,
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(json.loads(body), {"error": "forbidden"})
+        self.assertNotIn(self.config.token.encode(), body)
+        self.assertEqual(CountingUpstream.hits, 0)
+        status, _, body = self.call(
+            "GET",
+            "/api/health",
+            headers={
+                "Host": f"127.0.0.1:{self.port}",
+                "Origin": "https://evil.example",
+                "X-Hub-Token": self.config.token,
+            },
+            token=False,
+        )
+        self.assertEqual(status, 403)
+        self.assertEqual(CountingUpstream.hits, 0)
+        status, _, body = self.call(
+            "GET",
+            "/",
+            headers={"Host": "evil.example"},
+            token=False,
+        )
+        self.assertEqual(status, 403)
+        self.assertNotIn(self.config.token.encode(), body)
 
 
 class PageCopyTests(unittest.TestCase):

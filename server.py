@@ -442,7 +442,13 @@ def origin_header_ok(value: str | None, port: int) -> bool:
     if not rest.startswith(":"):
         return False
     raw_port = rest[1:]
-    if not raw_port.isdigit() or raw_port != str(int(raw_port)):
+    if (
+        not raw_port.isascii()
+        or not raw_port.isdigit()
+        or len(raw_port) > 5
+    ):
+        return False
+    if raw_port != str(int(raw_port)):
         return False
     return int(raw_port) == port
 

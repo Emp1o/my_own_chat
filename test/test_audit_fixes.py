@@ -843,6 +843,36 @@ class HubTokenTests(GuardFixture):
         self.assertEqual(json.loads(body), {"error": "forbidden"})
         self.assertEqual(CountingUpstream.hits, 0)
 
+    def test_odd_origin_ports_are_forbidden(self) -> None:
+        origins = (
+            f"http://127.0.0.1:0{self.port}",
+            "http://127.0.0.1:¹²",
+            "http://127.0.0.1:" + ("9" * 5000),
+            "http://127.0.0.1",
+            "http://localhost",
+            f"http://127.0.0.1:+{self.port}",
+            f"http://localhost:+{self.port}",
+        )
+        for origin in origins:
+            with self.subTest(origin=origin[:48]):
+                CountingUpstream.hits = 0
+                status, _, body = self.call(
+                    "POST",
+                    "/api/chat",
+                    CHAT,
+                    {
+                        "Host": f"127.0.0.1:{self.port}",
+                        "Origin": origin,
+                        "Content-Type": "application/json",
+                        "X-Hub-Token": self.config.token,
+                    },
+                    token=False,
+                )
+                self.assertEqual(status, 403, origin[:48])
+                self.assertEqual(json.loads(body), {"error": "forbidden"})
+                self.assertNotIn("Traceback", self.stderr)
+                self.assertEqual(CountingUpstream.hits, 0)
+
     def test_two_servers_mint_different_tokens(self) -> None:
         other = server.Config(
             ollama_base=self.config.ollama_base,

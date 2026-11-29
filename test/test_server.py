@@ -155,7 +155,7 @@ class ProxyTests(ProxyFixture, unittest.TestCase):
         status, content_type, body = http_call(self.port, "/api/chat", payload)
         self.assertEqual(status, 200)
         self.assertIn("application/json", content_type)
-        self.assertEqual(json.loads(body)["message"]["content"], "привет")
+        self.assertEqual(json.loads(body)["reply"], "привет")
         sent = json.loads(RecordingOllama.last)
         self.assertEqual(sent["model"], "qwen2.5:1.5b")
         self.assertFalse(sent["stream"])
@@ -995,7 +995,7 @@ class LmStudioTests(unittest.TestCase):
             stop(proxy, proxy_thread)
             stop(upstream, upstream_thread)
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["message"]["content"], "привет")
+        self.assertEqual(json.loads(body)["reply"], "привет")
         self.assertNotIn(b"scratch", body)
         self.assertNotIn(b"8.8.8.8", body)
         sent = json.loads(RecordingStudio.last)
@@ -1028,6 +1028,32 @@ class LmStudioTests(unittest.TestCase):
         self.assertEqual(status, 502)
         self.assertEqual(json.loads(body)["error"], "backend_error")
         self.assertNotIn(b"hidden-chain", body)
+
+    def test_success_reply_drops_studio_extras(self) -> None:
+        RecordingStudio.status = 200
+        RecordingStudio.payload = json.dumps(
+            {
+                "choices": [
+                    {"message": {"role": "assistant", "content": "hi", "reasoning": "scratch"}}
+                ],
+                "usage": {"total_tokens": 9},
+            }
+        ).encode()
+        upstream, upstream_thread = listen(RecordingStudio)
+        proxy, proxy_thread = listen(server.make_handler(lm_config(upstream.server_address[1])))
+        try:
+            status, _, body = http_call(
+                proxy.server_address[1],
+                "/api/chat",
+                b'{"messages":[{"role":"user","content":"x"}]}',
+            )
+        finally:
+            stop(proxy, proxy_thread)
+            stop(upstream, upstream_thread)
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"reply": "hi"})
+        self.assertNotIn(b"scratch", body)
+        self.assertNotIn(b"total_tokens", body)
 
     def test_empty_lmstudio_content_is_backend_error(self) -> None:
         RecordingStudio.status = 200
@@ -1312,7 +1338,7 @@ class LmStudioTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertEqual(echoed, "17")
         self.assertNotIn(b"cancel-me", body)
-        self.assertEqual(json.loads(body)["message"]["content"], "дальше")
+        self.assertEqual(json.loads(body)["reply"], "дальше")
 
 
 if __name__ == "__main__":

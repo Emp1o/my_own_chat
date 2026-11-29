@@ -329,7 +329,7 @@ class LocalRequestTests(GuardFixture):
                 )
                 self.assertEqual(status, 200)
                 self.assertEqual(headers.get("x-request-id"), "4")
-                self.assertEqual(json.loads(body)["message"]["content"], "ok")
+                self.assertEqual(json.loads(body)["reply"], "ok")
                 self.assertEqual(CountingUpstream.hits, 1)
 
     def test_portless_host_still_works(self) -> None:
@@ -340,7 +340,7 @@ class LocalRequestTests(GuardFixture):
             {"Host": "127.0.0.1", "Content-Type": "application/json"},
         )
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["message"]["content"], "ok")
+        self.assertEqual(json.loads(body)["reply"], "ok")
         self.assertEqual(CountingUpstream.hits, 1)
 
     def test_missing_origin_still_works(self) -> None:
@@ -355,7 +355,7 @@ class LocalRequestTests(GuardFixture):
         )
         self.assertEqual(status, 200)
         self.assertIsNone(headers.get("access-control-allow-origin"))
-        self.assertEqual(json.loads(body)["message"]["content"], "ok")
+        self.assertEqual(json.loads(body)["reply"], "ok")
         self.assertEqual(CountingUpstream.hits, 1)
 
     def test_config_port_is_not_the_listen_port(self) -> None:
@@ -414,7 +414,7 @@ class BadClientJsonTests(GuardFixture):
             b'{"model":null,"messages":[{"role":"user","content":"hi"}]}'
         )
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["message"]["content"], "ok")
+        self.assertEqual(json.loads(body)["reply"], "ok")
         self.assertEqual(CountingUpstream.hits, 1)
         sent = json.loads(CountingUpstream.last)
         self.assertEqual(sent["model"], "qwen2.5:1.5b")
@@ -568,6 +568,22 @@ class UpstreamErrorTests(GuardFixture):
         self.assertEqual(status, 502)
         self.assertEqual(json.loads(body)["error"], "backend_error")
         self.assertNotIn(SECRET.encode(), body)
+
+    def test_success_reply_drops_ollama_service_fields(self) -> None:
+        CountingUpstream.status = 200
+        CountingUpstream.payload = json.dumps(
+            {
+                "model": "qwen2.5:1.5b",
+                "message": {"role": "assistant", "content": "hi"},
+                "total_duration": 9,
+                "eval_count": 3,
+            }
+        ).encode()
+        status, _, body = self._chat()
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(body), {"reply": "hi"})
+        self.assertNotIn(b"total_duration", body)
+        self.assertNotIn(b"eval_count", body)
 
     def test_empty_ollama_content_is_backend_error(self) -> None:
         for payload in (
@@ -731,7 +747,7 @@ class HubTokenTests(GuardFixture):
         CountingUpstream.hits = 0
         status, _, body = self._api("POST", "/api/chat", CHAT, self.config.token)
         self.assertEqual(status, 200)
-        self.assertEqual(json.loads(body)["message"]["content"], "ok")
+        self.assertEqual(json.loads(body)["reply"], "ok")
         self.assertEqual(CountingUpstream.hits, 1)
         health, _, health_body = self._api("GET", "/api/health", None, self.config.token)
         self.assertEqual(health, 200)

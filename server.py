@@ -623,7 +623,7 @@ def ollama_reply(status: int, body: bytes) -> tuple[int, bytes]:
         if isinstance(data, dict) and "error" in data:
             return 502, error_bytes(ollama_public_error(body))
         return 502, error_bytes("backend_error")
-    return 200, body
+    return 200, json_bytes({"reply": content})
 
 
 def lmstudio_reply(status: int, body: bytes) -> tuple[int, bytes]:
@@ -647,7 +647,7 @@ def lmstudio_reply(status: int, body: bytes) -> tuple[int, bytes]:
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str) or not content.strip():
         return 502, error_bytes("backend_error")
-    return 200, json_bytes({"message": {"role": "assistant", "content": content}})
+    return 200, json_bytes({"reply": content})
 
 
 def probe_backend(base: str, path: str = "/api/tags") -> str:

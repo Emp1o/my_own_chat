@@ -306,7 +306,7 @@
           checkLink();
           return;
         }
-        const reply = (data.message && data.message.content) || data.response || "";
+        const reply = typeof data.reply === "string" ? data.reply : "";
         if (!reply) {
           messages.pop();
           restoreText(text);

@@ -431,6 +431,12 @@ class BadClientJsonTests(GuardFixture):
         samples = {
             b'{"messages":[{"role":"user","content":1}]}': "bad message",
             b'{"messages":[{"role":1,"content":"hi"}]}': "bad message",
+            b'{"messages":[{"role":[],"content":"hi"}]}': "bad message",
+            b'{"messages":[{"role":{},"content":"hi"}]}': "bad message",
+            b'{"messages":[{"role":null,"content":"hi"}]}': "bad message",
+            b'{"messages":[{"role":true,"content":"hi"}]}': "bad message",
+            b'{"messages":[{"role":false,"content":"hi"}]}': "bad message",
+            b'{"messages":[{"role":"tool","content":"hi"}]}': "bad message",
             b'{"model":1,"messages":[{"role":"user","content":"hi"}]}': "bad model",
             b"{": "bad json",
             b"[]": "bad json",
@@ -442,6 +448,7 @@ class BadClientJsonTests(GuardFixture):
                 self.assertEqual(status, 400)
                 self.assertEqual(json.loads(body)["error"], code)
                 self.assertEqual(CountingUpstream.hits, 0)
+                self.assertNotIn("Traceback", self.stderr)
 
     def test_lone_surrogate_is_a_bad_message(self) -> None:
         raw = '{"messages":[{"role":"user","content":"\\ud800%s"}]}' % SECRET
@@ -937,6 +944,9 @@ class HubTokenTests(GuardFixture):
             "http://localhost",
             f"http://127.0.0.1:+{self.port}",
             f"http://localhost:+{self.port}",
+            "http://[",
+            "http://[::1",
+            "http://[::1]",
         )
         for origin in origins:
             with self.subTest(origin=origin[:48]):
@@ -1061,6 +1071,11 @@ class OriginPortTests(unittest.TestCase):
         self.assertFalse(server.origin_header_ok("http://localhost:08765", 8765))
         self.assertTrue(server.origin_header_ok("http://127.0.0.1:8765", 8765))
         self.assertTrue(server.origin_header_ok("http://localhost:8765", 8765))
+
+    def test_malformed_ipv6_origins_are_rejected(self) -> None:
+        for origin in ("http://[", "http://[::1", "http://[::1]"):
+            with self.subTest(origin=origin):
+                self.assertFalse(server.origin_header_ok(origin, 8765))
 
 
 class PageCopyTests(unittest.TestCase):

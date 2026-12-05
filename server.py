@@ -306,7 +306,7 @@ def clean_message(item: object) -> dict:
         raise ValueError("bad message")
     role = item.get("role")
     content = item.get("content")
-    if role not in ROLES or not isinstance(content, str):
+    if not isinstance(role, str) or role not in ROLES or not isinstance(content, str):
         raise ValueError("bad message")
     text = content.strip()
     if not text or len(text) > MAX_CONTENT:
@@ -428,7 +428,10 @@ def origin_header_ok(value: str | None, port: int) -> bool:
         return True
     if any(char in raw for char in "\r\n\t "):
         return False
-    parts = urllib.parse.urlsplit(raw)
+    try:
+        parts = urllib.parse.urlsplit(raw)
+    except ValueError:
+        return False
     if parts.username or parts.password or parts.query or parts.fragment:
         return False
     if parts.scheme.lower() != "http" or parts.path not in {""}:
